@@ -443,21 +443,53 @@
     catch(e){ thumbCache = {}; }
     return thumbCache;
   }
-  function thumbsSave(){
-    try{ localStorage.setItem(THUMBS_KEY, JSON.stringify(thumbCache || {})); }
-    catch(e){
-      // Out of room. Showing thumbnails is a nicety — never let it break the
-      // session, so drop the store and carry on without them.
-      thumbCache = {};
-      try{ localStorage.removeItem(THUMBS_KEY); }catch(e2){}
+  // Drop the oldest entry, preferring one from a lot the seller is no longer
+  // working on. Object key order is insertion order, so the first key is the
+  // oldest. Returns false when there is nothing left to give up.
+  function evictOneThumb(t){
+    var cur = (state.cur && state.cur.remoteId) ? state.cur.remoteId + "|" : null;
+    var firstAny = null, firstOther = null, k;
+    for(k in t){
+      if(!t.hasOwnProperty(k)) continue;
+      if(firstAny === null) firstAny = k;
+      if(cur && k.indexOf(cur) !== 0){ firstOther = k; break; }
     }
+    var victim = firstOther || firstAny;
+    if(!victim) return false;
+    delete t[victim];
+    return true;
+  }
+
+  // Never wipe the whole store on a full disk. Doing that made every photo a
+  // seller had taken disappear from the screen at once — they reported it as
+  // "the photos don't stick". Give up the oldest ones instead, one at a time,
+  // and keep the shots they are working on right now.
+  function thumbsSave(){
+    var t = thumbCache || {};
+    for(var attempt = 0; attempt < 40; attempt++){
+      try{
+        localStorage.setItem(THUMBS_KEY, JSON.stringify(t));
+        return true;
+      }catch(e){
+        if(!evictOneThumb(t)) break;
+      }
+    }
+    try{ localStorage.removeItem(THUMBS_KEY); }catch(e2){}
+    return false;
   }
   function thumbKey(lot, key){ return (lot.remoteId || "local") + "|" + key; }
 
   function putThumb(lot, key, dataUrl){
     shrinkDataUrl(dataUrl, 320, function(small){
+      // Never fall back to the full-size image. One of those takes the room of
+      // roughly ten thumbnails, and storing them is what filled the quota in
+      // the first place. A small original is fine to keep as-is.
+      if(!small){
+        if(dataUrl && dataUrl.length <= 60000) small = dataUrl;
+        else return;
+      }
       var t = thumbsLoad();
-      t[thumbKey(lot, key)] = small || dataUrl;
+      t[thumbKey(lot, key)] = small;
       thumbsSave();
     });
   }
@@ -472,6 +504,18 @@
     var t = thumbsLoad(), pre = (lot.remoteId || "local") + "|", touched = false;
     Object.keys(t).forEach(function(k){
       if(k.indexOf(pre) === 0){ delete t[k]; touched = true; }
+    });
+    if(touched) thumbsSave();
+  }
+
+  // We only ever show thumbnails for the item being worked on right now, so
+  // anything left over from an earlier one is dead weight. Sellers who start
+  // several items were quietly filling their phone's storage with abandoned
+  // sets until there was no room for the current one.
+  function pruneThumbsExcept(lotId){
+    var t = thumbsLoad(), keep = lotId ? lotId + "|" : null, touched = false;
+    Object.keys(t).forEach(function(k){
+      if(!keep || k.indexOf(keep) !== 0){ delete t[k]; touched = true; }
     });
     if(touched) thumbsSave();
   }
@@ -3682,6 +3726,14 @@
   });
 
   function boot(){
+    // Clear out thumbnails from items this phone is no longer working on,
+    // before anything else needs room for the current one.
+    try{
+      var sess = loadSession();
+      var onLot = /[?&]lot=([0-9a-fA-F-]{36})/.exec(window.location.search);
+      pruneThumbsExcept(onLot ? onLot[1] : (sess && sess.cur && sess.cur.remoteId));
+    }catch(e){}
+
     // A "pick up where you left off" link wins over anything on this device,
     // so the same link works on a seller's other phone or a fresh browser.
     var m = /[?&]lot=([0-9a-fA-F-]{36})/.exec(window.location.search);
