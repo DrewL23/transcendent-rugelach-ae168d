@@ -1619,29 +1619,47 @@
     if(s.maintenance) parts.push(asSentence(s.maintenance));
     if(s.owners) parts.push(asSentence(s.owners));
 
-    var works = [];
-    if(c.starts==="Yes") works.push("starts");
-    if(c.moves==="Yes") works.push("moves under its own power");
-    if(c.hydraulics==="Yes") works.push("the hydraulics work");
-    if(works.length) parts.push(capFirst(listPhrase(works))+".");
-
     if(s.updates) parts.push(asSentence(s.updates));
 
     var flaws = [];
-    if(c.starts==="No") flaws.push("it did not start");
-    if(c.moves==="No") flaws.push("it did not move under its own power");
+    if(c.starts==="No") flaws.push("it does not start");
+    if(c.moves==="No") flaws.push("it does not move under its own power");
     if(c.hydraulics==="No") flaws.push("the hydraulics do not work");
     if(c.lights==="Yes") flaws.push("a warning light is on");
     if(c.leaks==="Yes") flaws.push("it has a visible fluid leak");
     if(c.issues) flaws.push(stripPeriod(c.issues));
-    if(flaws.length) parts.push(capFirst(listPhrase(flaws))+".");
 
     var unsure = [];
     if(c.starts==="Unknown") unsure.push("whether it starts");
-    if(c.moves==="Unknown") unsure.push("whether it moves");
+    if(c.moves==="Unknown") unsure.push("whether it drives");
     if(c.hydraulics==="Unknown") unsure.push("the hydraulics");
-    if(c.lights==="Unknown") unsure.push("the warning lights");
     if(c.leaks==="Unknown") unsure.push("any leaks");
+
+    // One confident line about condition rather than a checklist of things a
+    // machine is expected to do anyway — spelling out "starts, moves under
+    // its own power" reads like faint praise. The strongest claim only goes
+    // out when the seller explicitly answered everything well; a skipped
+    // question is never treated as a clean bill of health.
+    var runsOk   = c.starts === "Yes";
+    var drivesOk = c.moves  === "Yes";
+    var hydOk    = c.hydraulics === "Yes" || c.hydraulics === "N/A";
+    var noFaults = c.lights === "No" && c.leaks === "No" && !c.issues;
+
+    var headline = "";
+    if(runsOk && drivesOk && hydOk && noFaults && !unsure.length){
+      headline = "In good working condition with no known issues.";
+    } else if(runsOk && drivesOk && hydOk){
+      headline = "Runs, drives and operates as it should.";
+    } else if(runsOk && drivesOk){
+      headline = "Runs and drives.";
+    } else if(runsOk){
+      headline = "Starts and runs.";
+    } else if(c.hydraulics === "Yes"){
+      headline = "Hydraulics operate.";
+    }
+    if(headline) parts.push(headline);
+
+    if(flaws.length) parts.push(capFirst(listPhrase(flaws))+".");
     if(unsure.length) parts.push("Seller is unsure of "+listPhrase(unsure)+".");
 
     if(c.records==="Yes") parts.push("Maintenance records are available.");
@@ -1820,6 +1838,193 @@
   videoInput.type = "file"; videoInput.accept = "video/*"; videoInput.capture = "environment";
   videoInput.style.display = "none";
   document.body.appendChild(videoInput);
+  // -------------------------------------------------------------------------
+  // In-app video recording.
+  //
+  // The root cause of every "it won't upload my video" complaint is file size:
+  // a modern phone records 4K at a huge bitrate, so a two-minute clip is
+  // 200-400 MB and our storage caps at 50 MB. Letting the seller pick a file
+  // we then have to reject is a dead end.
+  //
+  // Recording here instead means WE choose the resolution and bitrate, so a
+  // 45-second clip comes out around 8 MB and uploads in seconds. The old
+  // file-picker route stays as a fallback for anything that can't do this.
+  // -------------------------------------------------------------------------
+  var REC_MAX_SECONDS   = 60;
+  var REC_VIDEO_BITRATE = 1500000;   // 1.5 Mbps — plenty for machinery
+  var REC_AUDIO_BITRATE = 64000;
+  var rec = null;  // {stream, recorder, chunks, startedAt, timer, seconds, mime, error}
+
+  function recordingSupported(){
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia &&
+              window.MediaRecorder && typeof MediaRecorder.isTypeSupported === "function" &&
+              pickRecorderMime() !== null);
+  }
+
+  function pickRecorderMime(){
+    var want = ["video/mp4;codecs=h264,aac", "video/mp4",
+                "video/webm;codecs=h264", "video/webm;codecs=vp8,opus", "video/webm"];
+    for(var i=0;i<want.length;i++){
+      try{ if(MediaRecorder.isTypeSupported(want[i])) return want[i]; }catch(e){}
+    }
+    return null;
+  }
+
+  function recExt(mime){ return (mime && mime.indexOf("mp4") > -1) ? "mp4" : "webm"; }
+
+  function stopRecStream(){
+    if(rec && rec.stream){
+      try{
+        rec.stream.getTracks().forEach(function(t){ try{ t.stop(); }catch(e){} });
+      }catch(e){}
+    }
+    if(rec && rec.timer){ clearInterval(rec.timer); rec.timer = null; }
+  }
+
+  function startRecorder(){
+    var mime = pickRecorderMime();
+    rec = {stream:null, recorder:null, chunks:[], seconds:0, timer:null, mime:mime, error:"", recording:false};
+    render();
+    navigator.mediaDevices.getUserMedia({
+      video:{ facingMode:{ideal:"environment"},
+              width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30} },
+      audio:true
+    }).then(function(stream){
+      if(!rec) { try{ stream.getTracks().forEach(function(t){ t.stop(); }); }catch(e){} return; }
+      rec.stream = stream;
+      render();
+    }).catch(function(err){
+      if(!rec) return;
+      rec.error = (err && err.name === "NotAllowedError")
+        ? "Camera access was blocked. Allow the camera for this page, or use the upload option below."
+        : "Could not open the camera on this phone. Use the upload option below instead.";
+      render();
+    });
+  }
+
+  function beginCapture(){
+    if(!rec || !rec.stream) return;
+    var opts = {mimeType: rec.mime};
+    opts.videoBitsPerSecond = REC_VIDEO_BITRATE;
+    opts.audioBitsPerSecond = REC_AUDIO_BITRATE;
+    var r;
+    try{ r = new MediaRecorder(rec.stream, opts); }
+    catch(e){
+      try{ r = new MediaRecorder(rec.stream); }
+      catch(e2){ rec.error = "This phone would not start recording. Use the upload option below."; render(); return; }
+    }
+    rec.recorder = r;
+    rec.chunks = [];
+    rec.seconds = 0;
+    rec.recording = true;
+    r.ondataavailable = function(ev){ if(ev.data && ev.data.size) rec.chunks.push(ev.data); };
+    r.onstop = function(){ finishCapture(); };
+    try{ r.start(1000); }catch(e){ rec.error = "Recording would not start. Use the upload option below."; render(); return; }
+    rec.timer = setInterval(function(){
+      if(!rec) return;
+      rec.seconds++;
+      if(rec.seconds >= REC_MAX_SECONDS){ endCapture(); }
+      else render();
+    }, 1000);
+    render();
+  }
+
+  function endCapture(){
+    if(!rec || !rec.recorder || !rec.recording) return;
+    rec.recording = false;
+    if(rec.timer){ clearInterval(rec.timer); rec.timer = null; }
+    try{ rec.recorder.stop(); }catch(e){ finishCapture(); }
+  }
+
+  function finishCapture(){
+    if(!rec) return;
+    var mime = rec.mime || "video/mp4";
+    var blob;
+    try{ blob = new Blob(rec.chunks, {type:mime}); }
+    catch(e){ rec.error = "Could not save that recording. Please try the upload option below."; render(); return; }
+    stopRecStream();
+    var secs = rec.seconds;
+    rec = null;
+
+    if(!blob || blob.size < 1000){
+      videoUp = {status:"failed", pct:0, msg:"The recording came out empty"};
+      state.screen = "video"; render(); return;
+    }
+    if(state.cur.videoUploaded) state.cur.videoStamp = Date.now();
+    var name = "operating-video-"+secs+"s."+recExt(mime);
+    state.cur.video = {file:blob, name:name, size:blob.size, url:URL.createObjectURL(blob), na:false};
+    state.cur.videoUploaded = null;
+    state.screen = "video";
+
+    if(blob.size > VIDEO_MAX_BYTES){
+      videoUp = {status:"toobig", pct:0, msg:formatBytes(blob.size)};
+      render();
+      return;
+    }
+    render();
+    syncVideoLive(state.cur);
+  }
+
+  function cancelRecorder(){
+    stopRecStream();
+    rec = null;
+    state.screen = "video";
+    render();
+  }
+
+  function renderRecorder(main, app){
+    screenHeader(main, null, "Record the machine running",
+      "This records at a size that always sends. Hold your phone <b>sideways</b> and keep it steady.");
+
+    var card = el('<div class="card photostep"></div>');
+
+    if(rec && rec.error){
+      card.appendChild(el('<div class="callout" style="border-color:var(--warn);margin:0 0 10px;">'+
+        '<p style="margin:0;font-size:13.5px;line-height:1.6;">'+esc(rec.error)+'</p></div>'));
+    }
+
+    var frame = el('<div class="frame" style="background:#000;"></div>');
+    var preview = el('<video playsinline muted autoplay style="width:100%;height:100%;object-fit:cover;background:#000;"></video>');
+    frame.appendChild(preview);
+    if(!rec || !rec.stream){
+      frame.appendChild(el('<div class="placeholder" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;">'+
+        (rec && rec.error ? "Camera unavailable" : "Opening camera…")+'</div>'));
+    }
+    card.appendChild(frame);
+    if(rec && rec.stream){
+      try{ preview.srcObject = rec.stream; }catch(e){}
+    }
+
+    var recording = !!(rec && rec.recording);
+    var secs = rec ? rec.seconds : 0;
+    var left = REC_MAX_SECONDS - secs;
+
+    card.appendChild(el('<div class="sendstate'+(recording?' bad':'')+'" style="text-align:center;font-size:15px;">'+
+      (recording
+        ? '● Recording — '+secs+'s  <span style="opacity:.7;">(stops itself at '+REC_MAX_SECONDS+'s)</span>'
+        : (rec && rec.stream ? 'Ready — aim at the machine and tap Start' : ' '))+'</div>'));
+
+    var btnrow = el('<div class="btnrow"></div>');
+    if(!recording){
+      var startBtn = el('<button class="btn primary">Start Recording</button>');
+      if(!rec || !rec.stream) startBtn.disabled = true;
+      on(startBtn, "click", beginCapture);
+      btnrow.appendChild(startBtn);
+    } else {
+      var stopBtn = el('<button class="btn primary">Stop &amp; Use This</button>');
+      on(stopBtn, "click", endCapture);
+      btnrow.appendChild(stopBtn);
+    }
+    var cancelBtn = el('<button class="btn ghost">Cancel</button>');
+    on(cancelBtn, "click", cancelRecorder);
+    btnrow.appendChild(cancelBtn);
+    card.appendChild(btnrow);
+
+    card.appendChild(el('<div class="tip">Aim for 30–45 seconds: start it, move it, and cycle something. '+
+      'Recording here keeps the file small enough to send every time.</div>'));
+    main.appendChild(card);
+  }
+
   videoInput.addEventListener("change", function(e){
     var f = e.target.files[0];
     videoInput.value = "";
@@ -2115,6 +2320,7 @@
     if(state.screen==="basicInfo") return renderBasicInfo(main, app);
     if(state.screen==="photos") return renderPhotos(main, app);
     if(state.screen==="video") return renderVideo(main, app);
+    if(state.screen==="record") return renderRecorder(main, app);
     if(state.screen==="specs") return renderSpecs(main, app);
     if(state.screen==="condition") return renderCondition(main, app);
     if(state.screen==="attachments") return renderAttachments(main, app);
@@ -2602,13 +2808,27 @@
     // been the single biggest source of wasted seller time — a text has
     // nothing to fail: their phone compresses it and sends it straight to us.
     if(!hasVideo && !isNA && !videoAlreadySent){
-      var easy = el('<div class="callout" style="border-color:var(--good);"></div>');
-      easy.appendChild(el('<h3>Easiest: text it to us</h3>'));
+      // Recording in the app is the fix for the whole "won't upload" problem:
+      // we control the bitrate, so the file is small enough to always send.
+      if(recordingSupported()){
+        var recCard = el('<div class="callout" style="border-color:var(--good);"></div>');
+        recCard.appendChild(el('<h3>Record it here — this always sends</h3>'));
+        recCard.appendChild(el('<p style="margin:6px 0 10px;font-size:13.5px;line-height:1.6;">'+
+          'Recording in the app keeps the file small, so it uploads in seconds instead of failing. '+
+          '<b>This is the one to use.</b></p>'));
+        var goRec = el('<button class="btn primary full">🎥 Record The Video Here</button>');
+        on(goRec, "click", function(){ state.screen = "record"; startRecorder(); });
+        recCard.appendChild(goRec);
+        card.appendChild(recCard);
+        card.appendChild(el('<div class="qhint" style="margin:14px 0 4px;text-align:center;">— or, if you would rather —</div>'));
+      }
+
+      var easy = el('<div class="callout"></div>');
+      easy.appendChild(el('<h3>Text it to us instead</h3>'));
       easy.appendChild(el('<p style="margin:6px 0 10px;font-size:13.5px;line-height:1.6;">'+
-        'Tap below and your phone sends the video straight to Bright Star — '+
-        '<b>no upload, nothing to go wrong</b>, and your phone shrinks it for you. '+
+        'Your phone sends it straight to Bright Star and shrinks it for you. '+
         'Say your name and the machine in the message.</p>'));
-      easy.appendChild(el('<a class="btn primary full" style="text-decoration:none;display:block;text-align:center;" '+
+      easy.appendChild(el('<a class="btn full" style="text-decoration:none;display:block;text-align:center;" '+
         'href="sms:'+esc(HELP_TEL)+'">Text The Video To '+esc(HELP_PHONE)+'</a>'));
       var doneTexting = el('<button class="btn ghost full" style="margin-top:8px;">I’ve Texted It — Carry On</button>');
       on(doneTexting, "click", function(){
@@ -2621,7 +2841,7 @@
       });
       easy.appendChild(doneTexting);
       card.appendChild(easy);
-      card.appendChild(el('<div class="qhint" style="margin:14px 0 4px;text-align:center;">— or upload it here instead —</div>'));
+      card.appendChild(el('<div class="qhint" style="margin:14px 0 4px;text-align:center;">— or pick a video you already have —</div>'));
     }
 
     var btnrow = el('<div class="btnrow"></div>');
@@ -2680,7 +2900,12 @@
           fail.appendChild(again);
         }
 
-        var shorter = el('<button class="btn '+(tooBig?'primary':'')+' full" style="margin-top:8px;">Record A Shorter One (45 seconds)</button>');
+        if(recordingSupported()){
+          var recHere = el('<button class="btn primary full" style="margin-top:8px;">🎥 Record It Here Instead — Always Sends</button>');
+          on(recHere, "click", function(){ videoUp = null; state.screen = "record"; startRecorder(); });
+          fail.appendChild(recHere);
+        }
+        var shorter = el('<button class="btn full" style="margin-top:8px;">Pick A Shorter One From My Phone</button>');
         on(shorter, "click", function(){ videoUp = null; videoInput.click(); });
         fail.appendChild(shorter);
 
