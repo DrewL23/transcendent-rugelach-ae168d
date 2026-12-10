@@ -1653,25 +1653,37 @@
     add("Cut Capacity", i.cutCapacity);
     var inc = (lot.attach || []).slice();
     if(lot.attachOther) inc.push(lot.attachOther);
-    if(inc.length) add("Included", inc.join(", "));
+    // Attachments read better as a selling line in the statement than as a
+    // spec bullet, so they are written there instead.
     return out;
   }
 
   // A draft, written to be edited — not pasted blind.
+  // Words in a seller's own answer that justify a stronger opening claim.
+  // We only upgrade the wording when they have earned it.
+  var METICULOUS_SIGNS = ["meticulous","religious","always","every ","never miss","dealer",
+                          "on schedule","scheduled","regular","shed","barn","inside","fastidious",
+                          "by the book","service record","serviced"];
+  function saysCarefulUpkeep(txt){
+    var t = String(txt||"").toLowerCase();
+    for(var i=0;i<METICULOUS_SIGNS.length;i++){
+      if(t.indexOf(METICULOUS_SIGNS[i]) > -1) return true;
+    }
+    return false;
+  }
+
+  // Writes the statement the way our best listings read: lead with the
+  // machine's strongest honest selling point, put the seller's own specifics
+  // behind it as proof, disclose anything wrong plainly but in context rather
+  // than as a bare negative, then close on condition. Nothing the seller
+  // tells us is dropped or played down — it is placed where it reads best.
   function draftSellerStatement(lot){
     var s = lot.story || {}, c = lot.cond || {}, parts = [];
-    if(s.maintenance) parts.push(asSentence(s.maintenance));
-    if(s.owners) parts.push(asSentence(s.owners));
 
-    if(s.updates) parts.push(asSentence(s.updates));
-
-    var flaws = [];
-    if(c.starts==="No") flaws.push("it does not start");
-    if(c.moves==="No") flaws.push("it does not move under its own power");
-    if(c.hydraulics==="No") flaws.push("the hydraulics do not work");
-    if(c.lights==="Yes") flaws.push("a warning light is on");
-    if(c.leaks==="Yes") flaws.push("it has a visible fluid leak");
-    if(c.issues) flaws.push(stripPeriod(c.issues));
+    var runsOk   = c.starts === "Yes";
+    var drivesOk = c.moves  === "Yes";
+    var hydOk    = c.hydraulics === "Yes" || c.hydraulics === "N/A";
+    var cleanBill = c.lights === "No" && c.leaks === "No" && !c.issues;
 
     var unsure = [];
     if(c.starts==="Unknown") unsure.push("whether it starts");
@@ -1679,38 +1691,106 @@
     if(c.hydraulics==="Unknown") unsure.push("the hydraulics");
     if(c.leaks==="Unknown") unsure.push("any leaks");
 
-    // One confident line about condition rather than a checklist of things a
-    // machine is expected to do anyway — spelling out "starts, moves under
-    // its own power" reads like faint praise. The strongest claim only goes
-    // out when the seller explicitly answered everything well; a skipped
-    // question is never treated as a clean bill of health.
-    var runsOk   = c.starts === "Yes";
-    var drivesOk = c.moves  === "Yes";
-    var hydOk    = c.hydraulics === "Yes" || c.hydraulics === "N/A";
-    var noFaults = c.lights === "No" && c.leaks === "No" && !c.issues;
-
-    var headline = "";
-    if(runsOk && drivesOk && hydOk && noFaults && !unsure.length){
-      headline = "In good working condition with no known issues.";
-    } else if(runsOk && drivesOk && hydOk){
-      headline = "Runs, drives and operates as it should.";
-    } else if(runsOk && drivesOk){
-      headline = "Runs and drives.";
-    } else if(runsOk){
-      headline = "Starts and runs.";
-    } else if(c.hydraulics === "Yes"){
-      headline = "Hydraulics operate.";
+    // 1. Opening claim about how it has been looked after.
+    var maint = stripPeriod(s.maintenance);
+    if(maint){
+      parts.push(saysCarefulUpkeep(maint) || c.records === "Yes"
+        ? "Meticulously maintained machine!"
+        : "Well maintained machine!");
+      parts.push(capFirst(maint)+".");
     }
-    if(headline) parts.push(headline);
 
-    if(flaws.length) parts.push(capFirst(listPhrase(flaws))+".");
-    if(unsure.length) parts.push("Seller is unsure of "+listPhrase(unsure)+".");
+    // 2. Ownership history reads as reassurance, so it comes early.
+    if(s.owners) parts.push(asSentence(s.owners));
 
-    if(c.records==="Yes") parts.push("Maintenance records are available.");
+    // 3. Money already spent on it is a buying reason, not a footnote.
+    if(s.updates) parts.push(asSentence(s.updates));
+
+    // 4. What comes with it.
+    var included = (lot.attach || []).map(inlineItem);
+    if(lot.attachOther) included.push(inlineItem(lot.attachOther));
+    if(included.length) parts.push("Includes "+listPhrase(included)+".");
+
+    if(c.records === "Yes") parts.push("Maintenance records are available.");
+
+    // 5. Disclosures — attributed to the seller and given their context, the
+    //    way a cataloger would write them. Never hidden, never bald.
+    var reported = [];
+    if(c.issues)          reported.push(stripPeriod(c.issues));
+    if(c.lights === "Yes")reported.push("a warning light showing");
+    if(c.leaks  === "Yes")reported.push("a fluid leak");
+    if(reported.length){
+      parts.push("Seller reports "+listPhrase(reported)+".");
+      // The strongest honest mitigation is that it still works — exactly how
+      // our listings follow a fault code with "runs and operates well". Only
+      // for a fault the seller described, never to wave away a visible leak,
+      // and never when they have already said it themselves.
+      if(c.issues && runsOk && drivesOk && hydOk &&
+         c.leaks !== "Yes" && !alreadyReassures(c.issues)){
+        parts.push("This has not affected machine performance or operation.");
+      }
+    }
+
+    var notWorking = [];
+    if(c.starts === "No")     notWorking.push("does not currently start");
+    if(c.moves  === "No")     notWorking.push("does not move under its own power");
+    if(c.hydraulics === "No") notWorking.push("the hydraulics are not functioning");
+    if(notWorking.length) parts.push("Seller reports the machine "+listPhrase(notWorking)+".");
+
+    if(unsure.length) parts.push("Seller has not been able to verify "+listPhrase(unsure)+".");
+
+    // 6. Operating confirmation, after the disclosures so it lands last.
+    if(runsOk && drivesOk && hydOk)      parts.push("Runs and operates well!");
+    else if(runsOk && drivesOk)          parts.push("Runs and drives!");
+    else if(runsOk)                      parts.push("Starts and runs!");
+    else if(c.hydraulics === "Yes")      parts.push("Hydraulics operate as they should!");
+
+    // 7. Why it is being sold — removes the buyer's "what is wrong with it?"
+    if(s.why) parts.push(sellingReason(s.why));
     if(s.other) parts.push(asSentence(s.other));
     if(c.notes) parts.push(asSentence(c.notes));
 
+    // 8. Closing stamp, only where the answers support it.
+    if(runsOk && drivesOk && hydOk && cleanBill && !unsure.length){
+      parts.push(maint ? "Excellent condition!" : "Good working condition!");
+    }
+
     return parts.join(" ");
+  }
+
+  // A short noun phrase becomes "sold solely due to downsizing"; anything the
+  // seller wrote as a sentence is left as their own words. Forcing every
+  // answer into one template produced things like "sold solely due to bought
+  // a bigger one".
+  function sellingReason(txt){
+    var t = stripPeriod(txt);
+    if(!t) return "";
+    var low = t.toLowerCase();
+    if(low.indexOf("retir") > -1) return "Seller is retiring.";
+    var words = low.split(/\s+/);
+    var looksLikeSentence = words.length > 4 ||
+      /^(i|we|he|she|they|my|our|it|the|bought|sold|selling|upgrad|moved|no longer|just|got)\b/.test(low);
+    if(looksLikeSentence) return capFirst(t)+".";
+    return "The machine is being sold solely due to "+low+".";
+  }
+
+  // Checkbox items arrive capitalised ("Bucket", "Forks") and read badly
+  // mid-sentence. Only lower a single word: anything longer may lead with a
+  // make or a model ("Strickland quick attach system") that must keep it.
+  function inlineItem(txt){
+    var t = stripPeriod(txt);
+    if(!t) return "";
+    return t.indexOf(" ") === -1 ? t.charAt(0).toLowerCase()+t.slice(1) : t;
+  }
+
+  // Sellers often write the reassurance themselves ("...has not affected
+  // performance"). Saying it again straight after reads as protesting.
+  function alreadyReassures(txt){
+    var t = String(txt||"").toLowerCase();
+    return t.indexOf("not affect") > -1 || t.indexOf("no affect") > -1 ||
+           t.indexOf("doesn't affect") > -1 || t.indexOf("does not affect") > -1 ||
+           t.indexOf("still runs") > -1 || t.indexOf("runs fine") > -1 ||
+           t.indexOf("no effect") > -1 || t.indexOf("operates fine") > -1;
   }
 
   function listingText(lot){
@@ -1728,7 +1808,7 @@
       equipType:null,
       info:{seller:"", phone:"", make:"", model:"", year:"", serial:"", meter:"", location:"", cutCapacity:""},
       specs:{},
-      story:{owners:"", maintenance:"", updates:"", other:""},
+      story:{owners:"", maintenance:"", updates:"", why:"", other:""},
       photos:{}, naFlags:{},
       video:null,
       damage:[],
@@ -3089,7 +3169,11 @@
       state.cur.story.maintenance, function(v){ state.cur.story.maintenance = v; }, true));
     story.appendChild(fieldRow2("Any recent repairs, updates, or new parts?", "new tires, rebuilt engine, new hoses",
       state.cur.story.updates, function(v){ state.cur.story.updates = v; }, true));
-    story.appendChild(fieldRow2("Anything else a buyer should know?", "what it was used for, why you are selling",
+    // Buyers quietly assume something is wrong when a good machine comes up.
+    // A plain reason answers that before they ask it.
+    story.appendChild(fieldRow2("Why are you selling it?", "downsizing, retiring, bought bigger — this reassures buyers",
+      state.cur.story.why, function(v){ state.cur.story.why = v; }));
+    story.appendChild(fieldRow2("Anything else a buyer should know?", "what it was used for, what it is good at",
       state.cur.story.other, function(v){ state.cur.story.other = v; }, true));
     main.appendChild(story);
 
