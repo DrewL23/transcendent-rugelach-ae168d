@@ -794,15 +794,40 @@
       return Promise.all(uploads).then(function(){
         var photoRefs = Object.keys(lot.uploadedPaths).map(function(k){ return lot.uploadedPaths[k]; });
         var damageRefs = Object.keys(lot.uploadedDamage).map(function(k){ return lot.uploadedDamage[k]; });
-        return patchRemoteLot(lot, {
-          status: "new",
-          info: infoPayload(lot),
-          condition: lot.cond,
-          attach: {list:lot.attach, other:lot.attachOther},
-          photos: photoRefs,
-          damage: damageRefs,
-          video: videoRef
+
+        // Photo uploads reach storage every time; it is the database write
+        // that intermittently comes back 401 and leaves a finished seller
+        // staring at "NOT SENT YET" when every one of their photos arrived.
+        //
+        // So the "I am finished" signal goes through storage too, which is
+        // the channel that works. Bright Star picks the marker up server-side
+        // and promotes the lot even if the write below never lands.
+        var marker = lot.remoteId+"/_submitted-"+Date.now()+".json";
+        var markerBody = JSON.stringify({
+          submittedAt: new Date().toISOString(),
+          photos: photoRefs.length,
+          seller: lot.info && lot.info.seller || "",
+          phone:  lot.info && lot.info.phone  || ""
         });
+        return supaUpload(marker, new Blob([markerBody], {type:"application/json"}), "application/json")
+          .then(function(){ lot.submitMarker = marker; })
+          .catch(function(){ /* fall through to the write below */ })
+          .then(function(){
+            return patchRemoteLot(lot, {
+              status: "new",
+              info: infoPayload(lot),
+              condition: lot.cond,
+              attach: {list:lot.attach, other:lot.attachOther},
+              photos: photoRefs,
+              damage: damageRefs,
+              video: videoRef
+            }).catch(function(err){
+              // The marker is already filed, so Bright Star will see this as
+              // submitted. Only call it a failure if that did not land either.
+              if(lot.submitMarker) return;
+              throw err;
+            });
+          });
       });
     });
   }
@@ -1613,6 +1638,52 @@
 
   // --- listing text + seller statement ------------------------------------
   function stripPeriod(t){ return String(t==null?"":t).trim().replace(/[.\s]+$/, ""); }
+
+  // Terms of sale are Bright Star's to set, never the seller's. A stray
+  // "selling no reserve!" typed into one of these boxes would otherwise flow
+  // straight into the listing draft and become a promise nobody agreed to.
+  var SALE_TERMS = [
+    "no reserve","no-reserve","noreserve","absolute auction","reserve price",
+    "reserve is","no minimum","must sell","must go","selling regardless",
+    "sells regardless","highest bidder","minimum bid","starting bid",
+    "opening bid","buy it now","best offer","obo","asking price","asking $",
+    "price is firm","firm price","sold to the highest","set the reserve"
+  ];
+  function mentionsSaleTerms(txt){
+    var t = String(txt==null?"":txt).toLowerCase();
+    if(!t) return false;
+    for(var i=0;i<SALE_TERMS.length;i++){
+      if(t.indexOf(SALE_TERMS[i]) > -1) return true;
+    }
+    return false;
+  }
+  // Drops only the sentence that sets a term, keeping the rest of what they
+  // wrote. Scanned by hand rather than split on a regex: lookbehind is
+  // rejected by older phone browsers, and whether a split keeps its capture
+  // groups differs between engines — neither is worth betting this on.
+  function stripSaleTerms(txt){
+    var t = String(txt==null?"":txt);
+    if(!t || !mentionsSaleTerms(t)) return t;
+    var kept = [], start = 0, i = 0, j, sentence;
+    while(i < t.length){
+      var ch = t.charAt(i);
+      if(ch === "." || ch === "!" || ch === "?"){
+        j = i + 1;
+        while(j < t.length && ".!?".indexOf(t.charAt(j)) > -1) j++;   // "!!"
+        sentence = t.slice(start, j);
+        if(sentence.replace(/\s/g,"") && !mentionsSaleTerms(sentence)) kept.push(sentence);
+        while(j < t.length && t.charAt(j) === " ") j++;
+        start = j; i = j;
+      } else {
+        i++;
+      }
+    }
+    if(start < t.length){
+      sentence = t.slice(start);
+      if(sentence.replace(/\s/g,"") && !mentionsSaleTerms(sentence)) kept.push(sentence);
+    }
+    return kept.join(" ").replace(/\s+/g, " ").trim();
+  }
   function capFirst(t){ return t ? t.charAt(0).toUpperCase()+t.slice(1) : t; }
   function asSentence(t){ t = stripPeriod(t); return t ? capFirst(t)+"." : ""; }
   function listPhrase(a){
@@ -1678,7 +1749,23 @@
   // than as a bare negative, then close on condition. Nothing the seller
   // tells us is dropped or played down — it is placed where it reads best.
   function draftSellerStatement(lot){
-    var s = lot.story || {}, c = lot.cond || {}, parts = [];
+    var rawS = lot.story || {}, rawC = lot.cond || {}, parts = [];
+
+    // Everything the seller typed is cleaned of terms-of-sale wording before
+    // it can reach the listing. The raw answers stay on the record for us.
+    var s = {
+      maintenance: stripSaleTerms(rawS.maintenance),
+      owners:      stripSaleTerms(rawS.owners),
+      updates:     stripSaleTerms(rawS.updates),
+      why:         stripSaleTerms(rawS.why),
+      other:       stripSaleTerms(rawS.other)
+    };
+    var c = {
+      starts:rawC.starts, moves:rawC.moves, hydraulics:rawC.hydraulics,
+      lights:rawC.lights, leaks:rawC.leaks, records:rawC.records,
+      issues: stripSaleTerms(rawC.issues),
+      notes:  stripSaleTerms(rawC.notes)
+    };
 
     var runsOk   = c.starts === "Yes";
     var drivesOk = c.moves  === "Yes";

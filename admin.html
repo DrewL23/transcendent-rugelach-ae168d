@@ -949,6 +949,7 @@
       ["Owners", story.owners],
       ["Maintenance", story.maintenance],
       ["Recent repairs / updates", story.updates],
+      ["Why selling", story.why],
       ["Anything else", story.other]
     ].filter(function(r){ return String(r[1]||"").trim(); });
     if(storyRows.length){
@@ -958,6 +959,35 @@
         storyCard.appendChild(el('<p style="margin:8px 0 0;font-size:13.5px;"><b>'+esc(r[0])+':</b> '+esc(r[1])+'</p>'));
       });
       app.appendChild(storyCard);
+    }
+
+    // Terms of sale are ours to set. If a seller typed any, it was kept out
+    // of the listing text — but you should know they said it.
+    var SALE_TERMS_WORDS = ["no reserve","no-reserve","noreserve","absolute auction",
+      "reserve price","reserve is","no minimum","must sell","must go","selling regardless",
+      "sells regardless","highest bidder","minimum bid","starting bid","opening bid",
+      "buy it now","best offer","obo","asking price","asking $","price is firm",
+      "firm price","sold to the highest","set the reserve"];
+    var termHits = [];
+    [["Owners",story.owners],["Maintenance",story.maintenance],
+     ["Recent repairs / updates",story.updates],["Why selling",story.why],
+     ["Anything else",story.other],["Known issues",cond.issues],
+     ["Notes",cond.notes]].forEach(function(r){
+      var v = String(r[1]||"").toLowerCase();
+      if(!v) return;
+      for(var i=0;i<SALE_TERMS_WORDS.length;i++){
+        if(v.indexOf(SALE_TERMS_WORDS[i]) > -1){ termHits.push(r[0]+': "'+r[1]+'"'); return; }
+      }
+    });
+    if(termHits.length){
+      var tw = el('<div class="card" style="border-color:var(--warn);"></div>');
+      tw.appendChild(el('<span class="qlabel">⚠️ Seller mentioned terms of sale</span>'));
+      tw.appendChild(el('<div class="qhint">Kept out of the listing text on purpose — terms are yours to set, '+
+        'not theirs to promise. Shown here so you know they said it.</div>'));
+      termHits.forEach(function(h){
+        tw.appendChild(el('<p style="margin:8px 0 0;font-size:13px;">'+esc(h)+'</p>'));
+      });
+      app.appendChild(tw);
     }
 
     if(attach.list && attach.list.length){
