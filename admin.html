@@ -411,16 +411,28 @@
     var done = 0;
     var nameFor = zipFileNamer();
 
+    // One unreachable photo used to throw away the whole zip and leave only a
+    // generic message. Skip what fails, keep everything else, and say exactly
+    // which ones did not come down.
+    var failures = [];
     var chain = items.reduce(function(prev, item, idx){
       return prev.then(function(){
         return fetchAsBlob(item.path).then(function(blob){
           zip.file(nameFor(idx, item.name, item.path), blob);
-          done++; btn.textContent = "Zipping "+done+"/"+items.length+"...";
+          done++;
+        }).catch(function(err){
+          failures.push((item.name || item.path) + " — " + (err && err.message ? err.message : "could not download"));
+        }).then(function(){
+          btn.textContent = "Zipping "+(done+failures.length)+"/"+items.length+"...";
         });
       });
     }, Promise.resolve());
 
     chain.then(function(){
+      if(!done){
+        throw new Error("None of the "+items.length+" photos could be downloaded.\n\n"+
+                        failures.slice(0,3).join("\n"));
+      }
       btn.textContent = "Building zip...";
       return zip.generateAsync({type:"blob"});
     }).then(function(blob){
@@ -436,8 +448,14 @@
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       URL.revokeObjectURL(url);
       btn.disabled = false; btn.textContent = origText;
+      if(failures.length){
+        alert("Downloaded "+done+" of "+items.length+" photos.\n\n"+
+              failures.length+" could not be fetched:\n"+failures.slice(0,6).join("\n")+
+              (failures.length>6 ? "\n…and "+(failures.length-6)+" more" : "")+
+              "\n\nThe rest are in the zip. Try again for the missing ones.");
+      }
     }).catch(function(err){
-      alert("Could not build the zip: "+err.message);
+      alert("Could not build the zip.\n\n"+err.message);
       btn.disabled = false; btn.textContent = origText;
     });
   }
